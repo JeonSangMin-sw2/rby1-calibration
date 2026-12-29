@@ -15,6 +15,7 @@ from .IntrinsicsCalibrator import IntrinsicsCalibrator
 from .observation import ObservationSource
 from .simulation import SimulationModel
 from .sequences.marker_monitor import MarkerMonitor
+from .data import intrinsics_board_hint, load_intrinsics_guide_size_ratio
 from .sequences.result import SequenceContext, SequenceCancelled, require_converged_joint
 
 
@@ -37,7 +38,7 @@ ENFORCE_BRACKET_SYMMETRY = True
 BRACKET_SYMMETRY_MAX_POS_MM = 2.0
 BRACKET_SYMMETRY_MAX_ROT_DEG = 1.5
 # Calibration runs that keep the robot LED off while they move (robot_core.set_calibration_led).
-LED_SEQUENCES = ("full", "step1", "step1_5", "step2", "marker", "joint", "collect")
+LED_SEQUENCES = ("full", "step1", "step2", "step3", "marker", "joint", "collect")
 
 
 class CalibrationCore:
@@ -67,7 +68,7 @@ class CalibrationCore:
         self.last_result_path = None
         # Home offsets are relative to the robot's zero, which Home Offset Reset and Apply move.
         # home_epoch counts those moves; samples carry the epoch they were collected in. Only a
-        # Step 2 result solved from this session's samples of the current epoch may be applied,
+        # Step 3 result solved from this session's samples of the current epoch may be applied,
         # once: applying it (or any other zero move) clears applicable_result_path. A result from
         # an npz dataset, older samples, or a previous run of the program is analysis only.
         self.home_epoch = 0
@@ -82,6 +83,7 @@ class CalibrationCore:
         self.joint_calibrator = JointCalibrator(self.observer, robot)
         self.head_camera_calibrator = HeadCameraCalibrator(self.observer, robot)
         self.intrinsics_calibrator = IntrinsicsCalibrator()
+        self._intrinsics_guide_ratio = None
         self._marker_monitor = MarkerMonitor(self)
 
     @property
@@ -130,15 +132,20 @@ class CalibrationCore:
             self.observer.bind_robot(robot, self.robot_version)
 
     def connect_robot(self, address, model, **options):
+        robot = self.open_robot_session(address, model, **options)
+        self.bind_robot(robot)
+        return robot
+
+    def open_robot_session(self, address, model, **options):
+        """Connect and power the robot without binding it to the calibrators or the camera, so a caller can run
+        this slow part off the UI thread and bind on its own thread afterwards."""
         if self._closed:
             raise RuntimeError("Calibration core is closed")
         if self._run_lock.locked():
             raise RuntimeError("Cannot reconnect during a sequence")
         self.robot_address, self.robot_model_name = address, model
         from core.robot.robot_core import connect_robot_session
-        robot = connect_robot_session(address, model, log_callback=self.log_msg, **options)
-        self.bind_robot(robot)
-        return robot
+        return connect_robot_session(address, model, log_callback=self.log_msg, **options)
 
     def disconnect_robot(self):
         if self.is_busy:
@@ -147,6 +154,11 @@ class CalibrationCore:
         self.bind_robot(None)
 
     def connect_camera(self, **options):
+        self.release_camera()
+        self.attach_camera(self.open_camera_engine(**options))
+
+    def release_camera(self):
+        """First part of connect_camera: stop the monitor and close the open camera (observer becomes None)."""
         if self._closed:
             raise RuntimeError("Calibration core is closed")
         if self._run_lock.locked():
@@ -157,11 +169,19 @@ class CalibrationCore:
             self.observer = None
             for calibrator in self.calibrators:
                 calibrator.marker_st = None
+
+    def open_camera_engine(self, **options):
+        """The slow part of connect_camera (opening the RealSense, several seconds). It touches no core state,
+        so a caller can run it off the UI thread between release_camera and attach_camera."""
         from core.marker_detection import Marker_Transform
         if self.camera_factory is not None:
             options["camera_factory"] = self.camera_factory
         options.setdefault("simulation_factory", SimulationModel.create)
-        engine = Marker_Transform(**options)
+        return Marker_Transform(**options)
+
+    def attach_camera(self, engine):
+        if self._closed:
+            raise RuntimeError("Calibration core is closed")
         self.observer = ObservationSource(engine, self.stop_event)
         self.observer.bind_robot(self.robot, self.robot_version)
         for calibrator in self.calibrators:
@@ -190,6 +210,21 @@ class CalibrationCore:
                     "connected": False, "error": ""}
         return self.observer.camera.get_monitor_snapshot()
 
+    def intrinsics_capture_check(self, image, guide_index):
+        """Board size against guide box guide_index in image (data.intrinsics_board_hint); a capture needs "ok"."""
+        if self._intrinsics_guide_ratio is None:
+            self._intrinsics_guide_ratio, from_config = load_intrinsics_guide_size_ratio()
+            if not from_config:
+                self.log_msg("[WARN] intrinsics.guide_size_ratio_min/_max are missing from setting.yaml; "
+                             f"using the default {self._intrinsics_guide_ratio}.")
+        calibrator = self.intrinsics_calibrator
+        height, width = image.shape[:2]
+        guide = calibrator.CALIB_GUIDELINES[guide_index]["pts"] * [width, height]
+        outline = calibrator.detect_board_outline(image)
+        hint = intrinsics_board_hint(outline, guide, self._intrinsics_guide_ratio)
+        hint["outline"] = outline
+        return hint
+
     def set_camera_exposure(self, value, auto_exposure=False):
         if self.observer is None:
             return False
@@ -205,7 +240,7 @@ class CalibrationCore:
         return RobotOperations.power_off_tool_flanges(self.robot)
 
     def result_apply_allowed(self, path):
-        """True when `path` is the Step 2 result that may still be applied (see home_epoch)."""
+        """True when `path` is the Step 3 result that may still be applied (see home_epoch)."""
         if path is None or self.applicable_result_path is None:
             return False
         try:
@@ -214,19 +249,19 @@ class CalibrationCore:
             return False
 
     def _mark_result_applicable(self, data_home_epoch):
-        """After a successful Step 2 solve: the new result may be applied only if every sample
+        """After a successful Step 3 solve: the new result may be applied only if every sample
         was collected at the current zero (data_home_epoch == home_epoch)."""
         if data_home_epoch is not None and data_home_epoch == self.home_epoch and self.last_result_path:
             self.applicable_result_path = str(self.last_result_path)
-            self.log_msg(f"[Step2] Result can be applied as home offset: {self.applicable_result_path}")
+            self.log_msg(f"[Step3] Result can be applied as home offset: {self.applicable_result_path}")
         else:
-            self.log_msg("[Step2] Result is for analysis only (samples not collected at the current robot zero "
+            self.log_msg("[Step3] Result is for analysis only (samples not collected at the current robot zero "
                          "in this session); applying it as home offset is disabled.")
 
     def _robot_zero_changed(self, reason):
         self.home_epoch += 1
         if self.applicable_result_path is not None:
-            self.log_msg(f"[INFO] Robot zero changed ({reason}); the Step 2 result can no longer be applied.")
+            self.log_msg(f"[INFO] Robot zero changed ({reason}); the Step 3 result can no longer be applied.")
         self.applicable_result_path = None
 
     @staticmethod
@@ -244,17 +279,17 @@ class CalibrationCore:
         the baseline; only the application is locked. Say when the pose is not what applying gives."""
         if json_path is None or self._is_home_reset_baseline(json_path) or self.result_apply_allowed(json_path):
             return
-        self.log_msg("[WARN] Preview only: this Step 2 result cannot be applied (not solved at the current robot "
+        self.log_msg("[WARN] Preview only: this Step 3 result cannot be applied (not solved at the current robot "
                      "zero in this session, or already applied). If it was already applied, this pose adds its "
                      "offsets a second time.")
 
     def _require_applicable_result(self, json_path):
-        """Applying a Step 2 result (not the reset baseline) as home offset needs it applicable."""
+        """Applying a Step 3 result (not the reset baseline) as home offset needs it applicable."""
         if json_path is None or self._is_home_reset_baseline(json_path):
             return
         if not self.result_apply_allowed(json_path):
             raise RuntimeError(
-                "This Step 2 result cannot be applied: it was not solved from samples collected at the "
+                "This Step 3 result cannot be applied: it was not solved from samples collected at the "
                 "current robot zero in this session, or it has already been applied. Run the calibration "
                 "again (only rollback to the baseline is possible).")
 
@@ -299,8 +334,8 @@ class CalibrationCore:
 
         Step 1 is measured against the robot's current home offsets, so its values stay valid
         until a home offset is applied (which zeroes joint_offset again). Keeping them only in
-        memory meant that closing the program after Step 1 left Step 1.5 / Step 2 re-runs with
-        zero offsets and nominal brackets. The head offsets belong to Step 1.5 and are left alone.
+        memory meant that closing the program after Step 1 left Step 2 / Step 3 re-runs with
+        zero offsets and nominal brackets. The head offsets belong to Step 2 and are left alone.
         """
         from core.storage import CONFIG_PATHS, ConfigStorage
         changes = {}
@@ -447,10 +482,6 @@ class CalibrationCore:
             except Exception as error:
                 self.log_msg(f"Cancel command failed: {error}")
 
-    def get_run_status(self):
-        with self._state_lock:
-            return deepcopy(self._last_result)
-
     def _progress(self, result):
         with self._state_lock:
             self._last_result = result.snapshot()
@@ -478,7 +509,7 @@ class CalibrationCore:
             self._run_lock.release()
         if led:
             # The LED comes on only after the run, so it never lights the markers mid-measurement. A caution a
-            # later stage settled (Step 1 J6 after Step 2) is already gone from run_warned: that run is a pass.
+            # later stage settled (Step 1 J6 after Step 3) is already gone from run_warned: that run is a pass.
             if result.status == "failed" or self.run_warned:
                 state = "alert"
             else:
@@ -511,8 +542,8 @@ class CalibrationCore:
         self._progress(ctx.result)
         try:
             ctx.check_cancelled()
-            needs_observation = name in ("marker", "joint", "step1", "collect", "full") or (
-                name == "step2" and options.get("samples") is None)
+            needs_observation = name in ("marker", "joint", "step1", "step1_check", "collect", "full") or (
+                name == "step3" and options.get("samples") is None)
             if needs_observation and (self.robot is None or self.observer is None):
                 raise RuntimeError("Robot and camera/marker source must be connected before acquisition")
             if name == "home":
@@ -565,7 +596,7 @@ class CalibrationCore:
                 if value is False:
                     raise RuntimeError("Robot action failed")
                 ctx.complete("motion", value)
-            elif name == "step2_ready":
+            elif name == "step3_ready":
                 from core.robot.motion import move_to_auto_ready_pose, verify_and_align_head_at_ready_pose
                 arms = options.get("active_arms", ["right", "left"])
                 priority = options.get("priority", 10)
@@ -642,12 +673,6 @@ class CalibrationCore:
                         ctx.check_cancelled()
                         raise RuntimeError(f"Ready pose failed: {side}")
                     ctx.complete(side, True)
-            elif name == "manual_head":
-                value = self.joint_calibrator.movej(self.robot, head=options["position"], minimum_time=1.5)
-                ctx.check_cancelled()
-                if not value:
-                    raise RuntimeError("Head movement failed")
-                ctx.complete("motion", True)
             elif name == "intrinsics":
                 self.intrinsics_calibrator.stop_event = self.stop_event
                 value = self.intrinsics_calibrator.run_calibration_with_images(options["images"], None)
@@ -675,31 +700,34 @@ class CalibrationCore:
             elif name == "marker":
                 from .sequences.marker import run_marker
                 run_marker(self, ctx, **options)
+            elif name == "step1_check":
+                from .sequences.performance_check import run_performance_check
+                run_performance_check(self, ctx, **options)
             elif name == "joint":
                 value = self.joint_calibrator.perform_joint_calibration(
                     log_callback=self.log_msg, status_callback=self.emit_detection, **options)
                 require_converged_joint(value, ctx, "joint_result")
                 ctx.complete("joint", value)
-            elif name == "step1_5":
-                from .sequences.step1_5 import run_step1_5
-                run_step1_5(self, ctx, **options)
+            elif name == "step2":
+                from .sequences.step2 import run_step2
+                run_step2(self, ctx, **options)
             elif name == "collect":
                 from .sequences.collection import run_collection
                 run_collection(self, ctx, **options)
             elif name == "optimize":
-                from .sequences.step2 import optimize_step2
+                from .sequences.step3 import optimize_step3
                 # data_home_epoch: the zero the samples were collected at (None = npz dataset or
                 # unknown -> the result is analysis only).
                 data_home_epoch = options.get("data_home_epoch")
                 self.applicable_result_path = None
-                result = optimize_step2(self, *options.get("args", ()), **options.get("kwargs", {}))
+                result = optimize_step3(self, *options.get("args", ()), **options.get("kwargs", {}))
                 ctx.checkpoint("optimization", result)
                 ctx.check_cancelled()
                 self._mark_result_applicable(data_home_epoch)
                 ctx.complete("optimization", result)
-            elif name == "step2":
+            elif name == "step3":
                 from .sequences.collection import run_collection
-                from .sequences.step2 import optimize_step2
+                from .sequences.step3 import optimize_step3
                 samples = options.get("samples")
                 self.applicable_result_path = None
                 if samples is None:
@@ -711,11 +739,11 @@ class CalibrationCore:
                 data_home_epoch = sample_epochs.pop() if len(sample_epochs) == 1 else None
                 solve = dict(options.get("optimization", {}))
                 if not samples:
-                    raise RuntimeError("No samples supplied for Step 2")
+                    raise RuntimeError("No samples supplied for Step 3")
                 head_samples = [s.get("q_head") for s in samples]
                 has_head_samples = self.include_head_motion and any(q is not None for q in head_samples)
                 if has_head_samples and any(q is None for q in head_samples):
-                    raise RuntimeError("Step 2 samples contain incomplete head joint data")
+                    raise RuntimeError("Step 3 samples contain incomplete head joint data")
                 q_head_list = np.asarray(head_samples, dtype=float) if has_head_samples else None
                 solve.setdefault("active_arms", ["right", "left"])
                 solve.setdefault("optimize_head", has_head_samples)
@@ -731,30 +759,30 @@ class CalibrationCore:
                     dataset_path = result_file.with_name(result_file.name.replace("result_", "dataset_", 1)).with_suffix(".npz")
                     try:
                         save_npz_dataset(dataset_path, q_arm=q_arm_array, T_meas=T_meas_array, q_head=q_head_list)
-                        self.log_msg(f"[Step2] Dataset saved: {dataset_path}")
+                        self.log_msg(f"[Step3] Dataset saved: {dataset_path}")
                         ctx.checkpoint("dataset_path", str(dataset_path))
                     except Exception as error:
-                        self.log_msg(f"[Step2][WARN] Dataset save failed: {error}")
-                value = optimize_step2(self, q_arm_list=q_arm_array,
+                        self.log_msg(f"[Step3][WARN] Dataset save failed: {error}")
+                value = optimize_step3(self, q_arm_list=q_arm_array,
                                       q_head_list=q_head_list,
                                       T_meas_list=T_meas_array, **solve)
                 ctx.checkpoint("optimization", value)
                 ctx.check_cancelled()
                 self._mark_result_applicable(data_home_epoch)
                 ctx.complete("optimization", value)
-                if options.get("verify", True) and solve.get("active_arms") == ["right", "left"]:
-                    from .sequences.verify import run_post_step2_verification
+                if options.get("verify", True):
+                    from .sequences.verify import run_post_step3_verification
                     # Live collection ends on a restore_baseline step, i.e. at the ready pose; its sample stands in
                     # for the verification's own return to that pose.
                     reference = None
                     if options.get("samples") is None and samples[-1].get("baseline"):
                         reference = (q_arm_array[-1], None if q_head_list is None else q_head_list[-1])
                     try:
-                        verification = run_post_step2_verification(self, ctx, optimization=value, reference=reference)
+                        verification = run_post_step3_verification(self, ctx, optimization=value, reference=reference)
                     except SequenceCancelled:
                         raise
                     except Exception as error:
-                        self.log_msg(f"[WARN] Post-Step2 verification failed: {error}")
+                        self.log_msg(f"[WARN] Post-Step3 verification failed: {error}")
                     else:
                         self._save_check_pose_view(solve["result_path"], verification)
             elif name == "full":
@@ -765,7 +793,7 @@ class CalibrationCore:
             if ctx.result.status == "running":
                 ctx.check_cancelled()
                 ctx.result.finish("completed")
-            if ctx.result.success and name in ("step1", "step1_5", "step2"):
+            if ctx.result.success and name in ("step1", "step2", "step3"):
                 self._attach_run_warnings(name, ctx)
         except SequenceCancelled as error:
             ctx.result.partial.update(error.partial)
@@ -781,7 +809,7 @@ class CalibrationCore:
         return ctx.result.snapshot()
 
     def _save_check_pose_view(self, result_path, verification):
-        """Add the post-Step 2 check-pose measurement to the result JSON just written (user, 2026-11-24)."""
+        """Add the post-Step 3 check-pose measurement to the result JSON just written (user, 2026-11-24)."""
         view = (verification or {}).get("check_pose_view")
         if view is None:
             return

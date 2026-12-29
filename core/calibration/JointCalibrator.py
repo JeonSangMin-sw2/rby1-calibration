@@ -26,12 +26,12 @@ JOINT_SWEEP_DURATION_BY_MODE_S = {"wrist_yaw2": 12.0, "wrist_roll_v13": 12.0, "w
 #                  the marker's radial offset, compared with the same angle from the URDF.
 #   "orientation": the J5 axis mapped into the marker frame through the measured marker
 #                  orientation (the method up to 2026-09-22).
-# 2026-09-22: a stationary marker seen at different image positions (Step 2 head-only poses) kept
+# 2026-09-22: a stationary marker seen at different image positions (Step 3 head-only poses) kept
 # its position to 0.2 mm but its measured orientation drifted 0.2-0.36 deg with the image x
 # position (corr ~0.96). Fed into the orientation method in a synthetic sweep, 0.25 deg per 100 px
 # moved the right J6 estimate by 0.6 deg (the size of the bias seen on the robot); the position
 # method does not use the orientation. Its gauge is the bracket's lateral x (1 mm ~ 1 deg), which
-# is the same bracket model Step 2 uses, whereas the orientation method's gauge is the bracket yaw.
+# is the same bracket model Step 3 uses, whereas the orientation method's gauge is the bracket yaw.
 # Kept on "orientation": on the real 11:22 left-arm sweep, taken with J6 verified by eye, the
 # orientation method read -0.82 deg and the position method +1.17 deg -- they miss in opposite
 # directions, i.e. the bracket mounting (yaw vs lateral x, the J6 gauge) dominates either way.

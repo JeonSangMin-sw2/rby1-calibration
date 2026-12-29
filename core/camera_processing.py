@@ -270,20 +270,11 @@ class RealSenseCamera:
                 return None
             return self.depth_image.copy()
 
-    def get_infrared_images(self):
-        with self.lock:
-            if not hasattr(self, 'left_ir_image') or not hasattr(self, 'right_ir_image'):
-                return None, None
-            return self.left_ir_image.copy(), self.right_ir_image.copy()
-
     def get_principal_point_and_focal_length(self):
         return [self.principal_point[0], self.principal_point[1], self.fx, self.fy]
 
     def get_depth_resolution(self):
         return self.depth_resolution
-
-    def get_baseline(self):
-        return self.baseline
 
     def _read_camera_temperature(self):
         with self.io_lock:
@@ -465,10 +456,6 @@ class RealSenseCamera:
 
     def get_dist_coeffs(self):
         return self.dist_coeffs
-
-    def get_camera_temperature(self):
-        with self.lock:
-            return self.temperature
 
     def get_monitor_snapshot(self):
         """Return a detached, consistent snapshot; never perform camera I/O."""

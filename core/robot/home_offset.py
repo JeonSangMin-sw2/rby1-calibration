@@ -42,33 +42,16 @@ def load_offset_from_json(filename="calibration_result.json"):
     return np.deg2rad(arm_offset_deg), head_offset_rad
 
 
-def split_arm_offset(model, arm, offset_rad):
+def split_arm_offset(model, offset_rad):
+    """(right, left) arm offsets from a both-arm offset vector."""
     right_arm_dof = len(model.right_arm_idx)
     left_arm_dof = len(model.left_arm_idx)
-
-    if arm not in ("right", "left", "both"):
-        raise ValueError("arm must be 'right', 'left', or 'both'")
-
     offset_rad = np.array(offset_rad, dtype=np.float64).reshape(-1)
-    if len(offset_rad) == right_arm_dof + left_arm_dof:
-        return (
-            "both",
-            offset_rad[:right_arm_dof],
-            offset_rad[right_arm_dof:],
+    if len(offset_rad) != right_arm_dof + left_arm_dof:
+        raise RuntimeError(
+            f"Offset size mismatch: expected {right_arm_dof + left_arm_dof} (both arms), got {len(offset_rad)}"
         )
-    if arm == "right" and len(offset_rad) == right_arm_dof:
-        return "right", offset_rad, np.zeros(left_arm_dof)
-    if arm == "left" and len(offset_rad) == left_arm_dof:
-        return "left", np.zeros(right_arm_dof), offset_rad
-
-    expected = f"{right_arm_dof + left_arm_dof} (both arms)"
-    if arm == "right":
-        expected += f" or {right_arm_dof} (right arm)"
-    elif arm == "left":
-        expected += f" or {left_arm_dof} (left arm)"
-    raise RuntimeError(
-        f"Offset size mismatch: expected {expected}, got {len(offset_rad)}"
-    )
+    return offset_rad[:right_arm_dof], offset_rad[right_arm_dof:]
 
 
 def normalize_head_offset(model, head_offset_rad, include_head):
@@ -202,79 +185,9 @@ def movej(robot, torso=None, right_arm=None, left_arm=None, head=None, minimum_t
     return True
 
 
-def initialize_robot(address, model, power="48v", servo="^(?!.*wheel).*$"):
-    robot = rby.create_robot(address, model)
-
-    if not robot.connect():
-        raise RuntimeError(f"Failed to connect robot: {address}")
-
-    if not robot.is_power_on(power):
-        if not robot.power_on(power):
-            raise RuntimeError("Power on failed")
-        wait_motion(1.0)
-
-    cm_state = robot.get_control_manager_state().state
-    if cm_state in [
-        rby.ControlManagerState.State.MajorFault,
-        rby.ControlManagerState.State.MinorFault,
-    ]:
-        robot.reset_fault_control_manager()
-        wait_motion(0.5)
-
-    is_servo_ok = robot.is_servo_on(servo)
-    cm_state = robot.get_control_manager_state().state
-    is_cm_enabled = (cm_state == rby.ControlManagerState.State.Enabled)
-
-    if not is_servo_ok:
-        if is_cm_enabled:
-            robot.disable_control_manager()
-            wait_motion(0.5)
-        if not robot.servo_on(servo):
-            raise RuntimeError("Servo on failed")
-        wait_motion(0.5)
-
-    # rby1_sdk 0.10 has no is_control_manager_enabled(); read the state as above.
-    if robot.get_control_manager_state().state != rby.ControlManagerState.State.Enabled:
-        if not robot.enable_control_manager():
-            raise RuntimeError("Control manager enable failed")
-        wait_motion(0.5)
-
-    return robot
-
-def move_robot_to_zero_pose(address, model_name, arm, power="48v", servo=None, include_head=True):
-    if servo is None:
-        servo = "^(?!.*wheel).*$" if include_head else "^(?!.*(head|wheel)).*$"
-    robot = initialize_robot(address, model_name, power, servo)
-    model = robot.model()
-
-    if arm not in ("right", "left", "both"):
-        raise ValueError("arm must be 'right', 'left', or 'both'")
-
-    right_zero_pose = np.zeros(len(model.right_arm_idx))
-    left_zero_pose = np.zeros(len(model.left_arm_idx))
-    head_zero_pose = np.zeros(len(model.head_idx)) if (include_head and hasattr(model, 'head_idx') and model.head_idx is not None and len(model.head_idx) >= 2) else None
-
-    ok = movej(
-        robot,
-        right_arm=right_zero_pose,
-        left_arm=left_zero_pose,
-        head=head_zero_pose,
-        minimum_time=5,
-    )
-    if not ok:
-        raise RuntimeError("Failed to move robot to zero pose")
-
-    return {
-        "status": "success",
-        "arm": arm,
-        "message": "Robot moved to zero pose. Please compare it with the reference image.",
-    }
-
-
 def move_to_offset_candidate(
     robot,
     model,
-    arm,
     offset_rad,
     head_offset_rad=None,
     include_head=True,
@@ -282,11 +195,7 @@ def move_to_offset_candidate(
     move_zero_first=True,
     settle_time=2.0,
 ):
-    apply_mode, right_offset_rad, left_offset_rad = split_arm_offset(
-        model,
-        arm,
-        offset_rad,
-    )
+    right_offset_rad, left_offset_rad = split_arm_offset(model, offset_rad)
 
     right_zero_pose = np.zeros(len(model.right_arm_idx))
     left_zero_pose = np.zeros(len(model.left_arm_idx))
@@ -340,7 +249,6 @@ def move_to_offset_candidate(
 
     return {
         "status": "success",
-        "arm": apply_mode,
         "offset_deg": np.rad2deg(offset_to_apply).tolist(),
         "right_offset_deg": np.rad2deg(right_offset_to_apply).tolist(),
         "left_offset_deg": np.rad2deg(left_offset_to_apply).tolist(),
@@ -351,7 +259,6 @@ def move_to_offset_candidate(
 def move_to_offset_candidate_from_json(
     robot,
     model,
-    arm,
     json_path,
     include_head=True,
     minimum_time=10,
@@ -361,7 +268,6 @@ def move_to_offset_candidate_from_json(
     result = move_to_offset_candidate(
         robot=robot,
         model=model,
-        arm=arm,
         offset_rad=offset_rad,
         head_offset_rad=head_offset_rad,
         include_head=include_head,
@@ -373,7 +279,7 @@ def move_to_offset_candidate_from_json(
     return result
 
 
-def validate_home_offset_joint_limits(robot, model, arm="both", include_head=True, log_cb=None):
+def validate_home_offset_joint_limits(robot, model, include_head=True, log_cb=None):
     """
     Validates the arm posture signs for a Home Offset Reset from the current pose.
     Returns (is_valid, error_message).
@@ -397,21 +303,19 @@ def validate_home_offset_joint_limits(robot, model, arm="both", include_head=Tru
         def reason(side, joint, value_rad):
             return tr(f"dialogs.home_reset_posture.{joint}_{side}", value=f"{np.degrees(value_rad):+.1f}")
 
-        if arm in ("right", "both"):
-            r_j1 = q_current[model.right_arm_idx[1]]
-            r_j3 = q_current[model.right_arm_idx[3]]
-            if r_j1 < -tol:
-                invalid_reasons.append(reason("right", "j1", r_j1))
-            if r_j3 < -tol:
-                invalid_reasons.append(reason("right", "j3", r_j3))
+        r_j1 = q_current[model.right_arm_idx[1]]
+        r_j3 = q_current[model.right_arm_idx[3]]
+        if r_j1 < -tol:
+            invalid_reasons.append(reason("right", "j1", r_j1))
+        if r_j3 < -tol:
+            invalid_reasons.append(reason("right", "j3", r_j3))
 
-        if arm in ("left", "both"):
-            l_j1 = q_current[model.left_arm_idx[1]]
-            l_j3 = q_current[model.left_arm_idx[3]]
-            if l_j1 > tol:
-                invalid_reasons.append(reason("left", "j1", l_j1))
-            if l_j3 < -tol:
-                invalid_reasons.append(reason("left", "j3", l_j3))
+        l_j1 = q_current[model.left_arm_idx[1]]
+        l_j3 = q_current[model.left_arm_idx[3]]
+        if l_j1 > tol:
+            invalid_reasons.append(reason("left", "j1", l_j1))
+        if l_j3 < -tol:
+            invalid_reasons.append(reason("left", "j3", l_j3))
 
         if invalid_reasons:
             err_msg = (
@@ -433,20 +337,16 @@ def validate_home_offset_joint_limits(robot, model, arm="both", include_head=Tru
 def reset_current_pose_home_offsets(
     robot,
     model,
-    arm="both",
     include_head=True,
     log_cb=None,
     power_cycle=True,
 ):
-    if arm not in ("right", "left", "both"):
-        raise ValueError("arm must be 'right', 'left', or 'both'")
-
     if log_cb is not None:
         log_cb("Starting Home Offset Reset from current pose...")
 
     # Safety Check: Validate the posture signs before performing reset
     is_valid, err_msg = validate_home_offset_joint_limits(
-        robot, model, arm=arm, include_head=include_head, log_cb=log_cb
+        robot, model, include_head=include_head, log_cb=log_cb
     )
     if not is_valid:
         if log_cb is not None:
@@ -454,7 +354,6 @@ def reset_current_pose_home_offsets(
         return {
             "status": "failed",
             "success": False,
-            "arm": arm,
             "include_head": bool(include_head),
             "failed_joints": [],
             "error": err_msg
@@ -486,10 +385,8 @@ def reset_current_pose_home_offsets(
             elif log_cb is not None:
                 log_cb(f"Reset {label} joint OK: {joint_name}")
 
-    if arm in ("right", "both"):
-        reset_joint_group("right_arm", len(model.right_arm_idx), "right arm")
-    if arm in ("left", "both"):
-        reset_joint_group("left_arm", len(model.left_arm_idx), "left arm")
+    reset_joint_group("right_arm", len(model.right_arm_idx), "right arm")
+    reset_joint_group("left_arm", len(model.left_arm_idx), "left arm")
     if include_head:
         reset_joint_group("head", len(model.head_idx), "head")
 
@@ -515,107 +412,14 @@ def reset_current_pose_home_offsets(
     return {
         "status": "success" if all_success else "partial_failure",
         "success": all_success,
-        "arm": arm,
         "include_head": bool(include_head),
         "failed_joints": failed_joints,
         "reset_joints": reset_joints,
     }
 
 
-def apply_home_offset(
-    address,
-    model_name,
-    arm,
-    offset_rad,
-    head_offset_rad=None,
-    power="48v",
-    servo=None,
-    include_head=True,
-):
-    if servo is None:
-        servo = "^(?!.*wheel).*$" if include_head else "^(?!.*(head|wheel)).*$"
-    robot = initialize_robot(address, model_name, power, servo)
-    model = robot.model()
-
-    move_result = move_to_offset_candidate(
-        robot=robot,
-        model=model,
-        arm=arm,
-        offset_rad=offset_rad,
-        head_offset_rad=head_offset_rad,
-        include_head=include_head,
-        minimum_time=10,
-        move_zero_first=True,
-    )
-
-    reset_result = reset_current_pose_home_offsets(
-        robot=robot,
-        model=model,
-        arm=move_result["arm"],
-        include_head=include_head and head_offset_rad is not None,
-    )
-    if not reset_result["success"]:
-        raise RuntimeError(f"Failed to reset joints: {reset_result['failed_joints']}")
-
-    robot = initialize_robot(address, model_name, power=power, servo=servo)
-
-    right_zero_pose = np.zeros(len(model.right_arm_idx))
-    left_zero_pose = np.zeros(len(model.left_arm_idx))
-    head_zero_pose = np.zeros(len(model.head_idx)) if include_head else None
-    ok = movej(
-        robot,
-        right_arm=right_zero_pose,
-        left_arm=left_zero_pose,
-        head=head_zero_pose,
-        minimum_time=5,
-    )
-    if not ok:
-        raise RuntimeError("Failed to move robot to zero pose after reset")
-
-    move_result["reset_result"] = reset_result
-    return move_result
-
-
-def apply_home_offset_from_json(
-    address,
-    model_name,
-    arm="right",
-    json_path="calibration_result.json",
-    power=".*",
-    servo=".*",
-    include_head=True,
-):
-    offset_rad, head_offset_rad = load_offset_from_json(json_path)
-
-    result = apply_home_offset(
-        address=address,
-        model_name=model_name,
-        arm=arm,
-        offset_rad=offset_rad,
-        head_offset_rad=head_offset_rad,
-        power=power,
-        servo=servo,
-        include_head=include_head,
-    )
-
-    result["source"] = "json"
-    result["json_path"] = json_path
-    return result
-
-
-def reset_home_offsets(robot, model, log_cb=None):
-    result = reset_current_pose_home_offsets(
-        robot,
-        model,
-        arm="both",
-        include_head=True,
-        log_cb=log_cb,
-    )
-    return result["success"]
-
-
-# check_calib <-> check_calib_gather moves the hands 100 mm closer together; 10 mm/s (user, 2026-11-24).
-CHECK_GAP_TRAVEL_S = 10.0
+# The hand gap closes at 10 mm/s (user, 2026-11-24); each check_calib_gather says how far (gap_change_mm).
+CHECK_GAP_SPEED_MM_S = 10.0
 CHECK_GAP_OFF_LINE_RAD = np.radians(2.0)
 CHECK_GAP_DONE_FRACTION = 0.002
 
@@ -626,7 +430,7 @@ def has_check_gather_pose(version):
     return "check_calib_gather" in (poses.get(f"v{str(version).lstrip('v')}") or {})
 
 
-def check_gap_motion(q_now, q_check, q_gather, direction, travel_s=CHECK_GAP_TRAVEL_S):
+def check_gap_motion(q_now, q_check, q_gather, direction, travel_s):
     """(target joints, minimum time) for one held 'gather' / 'spread' press, or (None, 0) when already there.
 
     The time is the remaining share of the full check <-> gather travel, so a press after a release
@@ -660,12 +464,11 @@ class HomeOffsetController:
         if self.robot is None or self.model is None:
             raise RuntimeError("Robot is not connected")
 
-    def move_home_offset_candidate_path(self, json_path, label, arm, include_head):
+    def move_home_offset_candidate_path(self, json_path, label, include_head):
         self.ensure_home_offset_robot()
         result = move_to_offset_candidate_from_json(
             robot=self.robot,
             model=self.model,
-            arm=arm,
             json_path=str(json_path),
             include_head=include_head,
             minimum_time=10,
@@ -674,7 +477,6 @@ class HomeOffsetController:
 
         self.log_msg(f"\n===== HOME OFFSET PREVIEW: {label} =====")
         self.log_msg(f"JSON: {json_path}")
-        self.log_msg(f"Arm: {result['arm']}")
         if result.get("right_offset_deg") is not None:
             self.log_msg(f"Right move offset (deg): {result['right_offset_deg']}")
         if result.get("left_offset_deg") is not None:
@@ -685,17 +487,13 @@ class HomeOffsetController:
         return result
 
 
-    def move_to_check_position_candidate_path(self, json_path, label, arm, include_head, skip_init_pose=False):
+    def move_to_check_position_candidate_path(self, json_path, label, include_head, skip_init_pose=False):
         self.ensure_home_offset_robot()
         
         # Load offsets from json
         offset_rad, head_offset_rad = load_offset_from_json(str(json_path))
         
-        apply_mode, right_offset_rad, left_offset_rad = split_arm_offset(
-            self.model,
-            arm,
-            offset_rad,
-        )
+        right_offset_rad, left_offset_rad = split_arm_offset(self.model, offset_rad)
         
         right_offset_to_apply = -right_offset_rad
         left_offset_to_apply = -left_offset_rad
@@ -733,18 +531,12 @@ class HomeOffsetController:
                 
         # 1. Move to 1st ready pose (like check_calibration_state)
         if not skip_init_pose:
-            active_arms = []
-            if arm in ("right", "both"):
-                active_arms.append("right")
-            if arm in ("left", "both"):
-                active_arms.append("left")
-                
             self.log_msg(f"\n[Check Position] Step 1: Moving to Joint Ready Pose...")
             ok = movej(
                 self.robot,
                 torso=np.deg2rad([0, 30, -60, 30, 0, 0]),
-                right_arm=np.deg2rad([-45, -30, 0, -90, 0, 45, 0]) if "right" in active_arms else np.deg2rad([0, 0, 0, -90, 0, 0, 0]),
-                left_arm=np.deg2rad([-45, 30, 0, -90, 0, 45, 0]) if "left" in active_arms else np.deg2rad([0, 0, 0, -90, 0, 0, 0]),
+                right_arm=np.deg2rad([-45, -30, 0, -90, 0, 45, 0]),
+                left_arm=np.deg2rad([-45, 30, 0, -90, 0, 45, 0]),
                 minimum_time=5
             )
             if not ok:
@@ -787,7 +579,6 @@ class HomeOffsetController:
             
         result = {
             "status": "success",
-            "arm": apply_mode,
             "offset_deg": np.rad2deg(offset_to_apply).tolist(),
             "right_offset_deg": np.rad2deg(right_offset_to_apply).tolist(),
             "left_offset_deg": np.rad2deg(left_offset_to_apply).tolist(),
@@ -796,7 +587,6 @@ class HomeOffsetController:
         
         self.log_msg(f"\n===== HOME OFFSET PREVIEW: {label} =====")
         self.log_msg(f"JSON: {json_path}")
-        self.log_msg(f"Arm: {result['arm']}")
         if result.get("right_offset_deg") is not None:
             self.log_msg(f"Right move offset (deg): {result['right_offset_deg']}")
         if result.get("left_offset_deg") is not None:
@@ -813,7 +603,7 @@ class HomeOffsetController:
         Arms only; letting go cancels the command (core.cancel), and pressing again carries on."""
         self.ensure_home_offset_robot()
         offset_rad, _ = load_offset_from_json(str(json_path))
-        _, right_offset_rad, left_offset_rad = split_arm_offset(self.model, "both", offset_rad)
+        right_offset_rad, left_offset_rad = split_arm_offset(self.model, offset_rad)
         version_key = "v1.2"
         try:
             if "1.3" in self.robot.get_robot_info().robot_model_version:
@@ -828,7 +618,8 @@ class HomeOffsetController:
         q_gather = np.deg2rad(poses["check_calib_gather"]["right_arm"] + poses["check_calib_gather"]["left_arm"]) - offset
         arm_idx = list(self.model.right_arm_idx) + list(self.model.left_arm_idx)
         q_now = np.array(self.robot.get_state().position, dtype=np.float64)[arm_idx]
-        target, minimum_time = check_gap_motion(q_now, q_check, q_gather, direction)
+        travel_s = float(poses["check_calib_gather"]["gap_change_mm"]) / CHECK_GAP_SPEED_MM_S
+        target, minimum_time = check_gap_motion(q_now, q_check, q_gather, direction, travel_s)
         if target is None:
             self.log_msg(f"[Check Pose] {label}: already there.")
             return {"status": "success", "direction": direction, "moved": False}
@@ -844,12 +635,11 @@ class HomeOffsetController:
             raise RuntimeError(f"{label} stopped: {feedback.finish_code}")
         return {"status": "success", "direction": direction, "moved": True}
 
-    def apply_current_pose_home_offset(self, arm, include_head, json_path=None):
+    def apply_current_pose_home_offset(self, include_head, json_path=None):
         self.ensure_home_offset_robot()
         result = reset_current_pose_home_offsets(
             self.robot,
             self.model,
-            arm=arm,
             include_head=include_head,
         )
 

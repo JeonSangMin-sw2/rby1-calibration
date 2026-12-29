@@ -1,6 +1,6 @@
-"""Post-Step-2 check.
+"""Post-Step-3 check.
 
-Returns to the Step 2 ready pose -- a left/right symmetric Cartesian pose -- and reports two
+Returns to the Step 3 ready pose -- a left/right symmetric Cartesian pose -- and reports two
 independent numbers:
 
 1. model vs camera: how well the freshly calibrated model predicts the marker poses the camera
@@ -138,10 +138,10 @@ def _mirror_pair(T_right, T_left):
     }
 
 
-def run_post_step2_verification(core, context, optimization=None, minimum_time=5.0,
+def run_post_step3_verification(core, context, optimization=None, minimum_time=5.0,
                                 pos_tolerance_m=VERIFY_POS_TOLERANCE_M,
                                 ori_tolerance_rad=VERIFY_ORI_TOLERANCE_RAD, reference=None):
-    """reference: (q_arm, q_head) of the last Step 2 sample, taken back at the ready pose. Given, the robot does not
+    """reference: (q_arm, q_head) of the last Step 3 sample, taken back at the ready pose. Given, the robot does not
     move to the ready pose again (user, 2026-10-27): the right arm's joints mirrored onto the left stand in for
     it, and the ready-pose model-vs-camera comparison is left out."""
     log = core.log_msg
@@ -150,7 +150,7 @@ def run_post_step2_verification(core, context, optimization=None, minimum_time=5
 
     log("")
     log("=" * 58)
-    log("   POST-STEP2 VERIFICATION AT THE READY POSE")
+    log("   POST-STEP3 VERIFICATION AT THE READY POSE")
     log("=" * 58)
 
     cfg = get_both_arm_config(core.model, version=core.get_robot_version())
@@ -177,7 +177,7 @@ def run_post_step2_verification(core, context, optimization=None, minimum_time=5
         markers = None
 
     # Without a head the camera sits on the fixed head base, not on the pan/tilt link, and it is
-    # described by head_base_to_cam. Step 2 already branches this way; reading the head-mounted
+    # described by head_base_to_cam. Step 3 already branches this way; reading the head-mounted
     # transform here would have reported numbers computed from the wrong frame.
     if core.include_head_motion and head_idx is not None:
         camera = ("link_head_2", (optimization or {}).get("mount_to_cam_new")
@@ -202,7 +202,7 @@ def run_post_step2_verification(core, context, optimization=None, minimum_time=5
             log(f"   {side:5s}: uncalibrated {before['pos_err_mm']:6.2f} mm / {before['rot_err_deg']:5.2f} deg"
                 f"   ->  calibrated {after['pos_err_mm']:6.2f} mm / {after['rot_err_deg']:5.2f} deg")
     else:
-        log(" (no second move to the ready pose: its pose is the last Step 2 sample, right arm mirrored onto the"
+        log(" (no second move to the ready pose: its pose is the last Step 3 sample, right arm mirrored onto the"
             " left; the markers are measured at the offset-corrected pose below)")
 
     sym = calibrated["symmetry"]
@@ -260,7 +260,7 @@ def _link_separations(core, cfg, head_idx, q_arm, q_head):
 
 def _move_to_offset_corrected_pose(core, context, cfg, head_idx, q_arm, q_head,
                                    camera, optimization, minimum_time, log):
-    """Command the ready pose again, this time corrected by the offsets Step 2 just produced.
+    """Command the ready pose again, this time corrected by the offsets Step 3 just produced.
 
     The Cartesian move lands where the *encoders* read symmetric; subtracting the offsets from
     that joint command makes the arms stand where they are *physically* symmetric, which is the
@@ -279,7 +279,7 @@ def _move_to_offset_corrected_pose(core, context, cfg, head_idx, q_arm, q_head,
     if head_idx is not None and q_head is not None:
         q_head_cmd = np.asarray(q_head, dtype=float) - _head_offsets_rad(optimization)[:len(q_head)]
 
-    # Measured from where the robot stands now (the last Step 2 pose when the ready-pose move is skipped).
+    # Measured from where the robot stands now (the last Step 3 pose when the ready-pose move is skipped).
     state = np.asarray(core.robot.get_state().position, dtype=float)
     q_head_now = None if head_idx is None else state[list(head_idx)]
     sep_now = _link_separations(core, cfg, head_idx, state[list(cfg["arm_idx"])], q_head_now)
@@ -363,7 +363,7 @@ def _check_pose_view(core, context, cfg, head_idx, camera, optimization, log):
     ok = core.marker_calibrator.movej(core.robot, torso=None, right_arm=list(q_cmd[:7]), left_arm=list(q_cmd[7:]),
                                       head=list(q_head_cmd), minimum_time=CHECK_VIEW_MOVE_S, apply_offsets=False)
     context.check_cancelled()
-    # The raw measurement goes into the Step 2 result too (user, 2026-11-24), so the check pose can be
+    # The raw measurement goes into the Step 3 result too (user, 2026-11-24), so the check pose can be
     # re-solved offline: what was commanded, the camera and brackets the comparison used.
     raw = {"view": {"head_deg": [float(v) for v in view["head_deg"]], "j6_turn_deg": float(view["j6_turn_deg"])},
            "q_cmd_arm": q_cmd.tolist(), "q_cmd_head": np.asarray(q_head_cmd).tolist(),
@@ -395,6 +395,10 @@ def _check_pose_view(core, context, cfg, head_idx, camera, optimization, log):
             log(f"   flanges, as measured (left minus mirrored right): x {meas['dx_mm']:+6.2f}, "
                 f"z {meas['dz_mm']:+6.2f} mm  -> {gap:5.2f} mm (limit {CHECK_VIEW_GAP_LIMIT_MM:.1f} mm); "
                 f"both hands together sideways {-meas['dy_mm'] / 2:+.2f} mm (y, not judged)")
+            # Shown so a tape measure can tell camera scale from a real gap error (user, 2026-12-01); not judged.
+            seen_gap, model_gap = meas["separation_mm"], value["symmetry"]["separation_mm"]
+            log(f"   distance between the flanges: camera {seen_gap:.2f} mm, model {model_gap:.2f} mm "
+                f"(camera {seen_gap - model_gap:+.2f} mm, {(seen_gap / model_gap - 1.0) * 100.0:+.2f} %; not judged)")
             if gap > CHECK_VIEW_GAP_LIMIT_MM:
                 log(f"[WARN] Check-pose view: the hands differ by {gap:.2f} mm front-back / up-down, "
                     f"over {CHECK_VIEW_GAP_LIMIT_MM:.1f} mm.")
