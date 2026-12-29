@@ -156,7 +156,7 @@ Launch the main UI as in the last step of your OS in [Environment Setup](#enviro
 From the UI, you can connect to the robot, initialize the pose, and run Step 1 (joint offsets and marker brackets), Step 2 (head camera) and Step 3 (whole-system calibration) automatically.
 
 To begin, click the **Start** button; the wizard guides you through the rest.
-Illustrated guide (Korean, Rev. 11.24.2026): [RB-Y1 Arms & Neck Calibration Guide](manual/rby1_calibration_guide_ko.pdf). Where its screenshots differ from the app, follow the app.
+Illustrated guide (RB-Y1 Arms & Neck Calibration Guide, Rev. 11.24.2026): [English](manual/rby1_calibration_guide_en.pdf) / [Korean](manual/rby1_calibration_guide_ko.pdf). Where its screenshots differ from the app, follow the app.
 
 ![start](img/start.png)
 
