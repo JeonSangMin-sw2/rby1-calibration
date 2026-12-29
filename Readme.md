@@ -96,7 +96,7 @@ Follow the steps for your OS once per PC, from the top. To use the standalone ex
 Run the commands in a terminal. Python 3.12 is installed next to the system Python; the system `python3` stays as it is, and the app uses 3.12 only inside its `.venv`.
 
 > [!TIP]
-> After getting the repository (step 4), `bash scripts/linux/setup_env.sh` does steps 1, 2 and 5 for you, and on the UPC / Jetson also the `pyrealsense2` build below. It installs only what is missing and asks for the sudo password when it does.
+> After getting the repository (step 4), `bash scripts/linux/setup_env.sh` does steps 1, 2, 3 and 5 for you, and on the UPC / Jetson also the `pyrealsense2` build below. It installs only what is missing and asks for the sudo password when it does.
 
 1. **Install Python 3.12 and the Qt library** (`libxcb-cursor0` is also for the executable):
    ```bash
@@ -109,12 +109,14 @@ Run the commands in a terminal. Python 3.12 is installed next to the system Pyth
    python3.12 --version
    ```
    It prints `Python 3.12.x`.
-3. **RealSense USB permission** (also for the executable):
+3. **RealSense USB permission** (also for the executable). Needed once on every Linux PC the camera is connected to; the executable cannot bring it along, because it is a system file that needs the sudo password:
    ```bash
-   sudo curl -L https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules \
+   sudo apt install -y curl
+   sudo curl -fL https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules \
         -o /etc/udev/rules.d/99-realsense-libusb.rules
    sudo udevadm control --reload-rules && sudo udevadm trigger
    ```
+   If the camera was already connected, unplug it and plug it in again. If the camera does not connect and this rule is missing, the app shows these commands.
 4. **Get the repository**:
    ```bash
    git clone https://github.com/RainbowRobotics/rby1-calibration.git
@@ -187,7 +189,7 @@ In the repository folder (Ubuntu 22.04 / 24.04, x86_64 or aarch64), run:
 ```bash
 bash build.sh
 ```
-It installs what is missing (Python 3.12, system libraries; it asks for the sudo password), prepares `.venv`, and outputs `dist/camera_calibrator_x86_64` (or `camera_calibrator_aarch64` on Jetson). **Build on Ubuntu 22.04** (see the glibc note below). On the UPC / Jetson the first run also builds `pyrealsense2` from source, which takes a while; if it runs out of memory, use `JOBS=2 bash build.sh`.
+It installs what is missing (Python 3.12, system libraries, the RealSense udev rule; it asks for the sudo password), prepares `.venv`, and outputs `dist/camera_calibrator_x86_64` (or `camera_calibrator_aarch64` on Jetson). **Build on Ubuntu 22.04** (see the glibc note below). On the UPC / Jetson the first run also builds `pyrealsense2` from source, which takes a while; if it runs out of memory, use `JOBS=2 bash build.sh`.
 
 On both systems an existing `.venv` that is not Python 3.12 is kept as `.venv_old_<date>` and a new one is made.
 
@@ -206,7 +208,7 @@ pyinstaller camera_calibrator.spec
 
 ### 4. Target PC Requirements
 The executable bundles Python and all packages, but the target PC still needs the steps of [Environment Setup](#environment-setup) marked **(also for the executable)**:
-* **Linux**: `libxcb-cursor0`, the RealSense udev rule, a desktop session.
+* **Linux**: `libxcb-cursor0`, the RealSense udev rule (also when the build PC already has it), a desktop session.
 * **All**: the camera on USB 3.0 and the Ethernet port in the robot's subnet.
 
 Build constraints that setup cannot remove:

@@ -1665,8 +1665,7 @@ class CalibrationWizardWidget(QWidget):
         self.refresh_camera_connect()
         self.update_navigation(self.stacked_widget.currentIndex())
         if not self.step_completed[self.SLIDE_CAMERA_CONNECT]:
-            QMessageBox.warning(self, tr("common.camera_failed_title"),
-                                tr("wizard.slides.slide_camera_connect.failed_msg"))
+            self.parent_app.show_camera_failed(tr("wizard.slides.slide_camera_connect.failed_msg"), self)
 
     def refresh_intrinsics_serial_status(self):
         """Intrinsics slide: the same registered / not registered line as the Camera tab header."""

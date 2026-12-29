@@ -1435,7 +1435,12 @@ class UnifiedCalibrationApp(QWidget):
             self.init_camera_exposure_state()
             self.refresh_camera_tab_info()
             self.sync_marker_monitor()
-            self.log_msg("[SUCCESS] RealSense Camera connected and streaming successfully!")
+            # A camera that does not open leaves a simulated observer behind instead of raising.
+            error = getattr(self.core.observer, "camera_error", None)
+            if error is None:
+                self.log_msg("[SUCCESS] RealSense Camera connected and streaming successfully!")
+            else:
+                self.log_msg(f"[ERROR] Failed to connect RealSense camera: {error}")
             # The camera is no longer opened at start (2026-11-24), so its config gaps are reported here.
             self.warn_camera_config_gaps()
         except Exception as e:
@@ -1451,7 +1456,17 @@ class UnifiedCalibrationApp(QWidget):
         if show_dialog and error is None:
             QMessageBox.information(self, tr("common.camera_connected_title"), tr("common.camera_connected_msg"))
         elif show_dialog:
-            QMessageBox.warning(self, tr("common.camera_failed_title"), tr("common.camera_failed_msg", error=error))
+            self.show_camera_failed(tr("common.camera_failed_msg", error=error))
+
+    def show_camera_failed(self, text, parent=None):
+        parent = parent or self
+        if not self.core.camera_rule_missing():
+            QMessageBox.warning(parent, tr("common.camera_failed_title"), text)
+            return
+        box = QMessageBox(QMessageBox.Warning, tr("common.camera_failed_title"),
+                          text + "\n\n" + tr("common.camera_rule_missing"), QMessageBox.Ok, parent)
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)   # the commands are there to be copied
+        box.exec()
 
     def load_offsets_from_yaml(self):
         self.joint_offsets_store = {

@@ -21,16 +21,6 @@ def _has_old_file_error(error):
     return False
 
 
-def _both_languages(key, english):
-    """No language is chosen yet, so both are shown; english alone if the text file is what failed."""
-    try:
-        from core.language import LanguageManager
-        texts = [LanguageManager.instance().get(key, lang, default=english) for lang in ("ko", "en")]
-    except Exception:
-        return english
-    return "\n".join(dict.fromkeys(texts))
-
-
 def _show_startup_error(kind, error, trace):
     sys.__excepthook__(kind, error, trace)
     _close_loading_picture()
@@ -38,9 +28,11 @@ def _show_startup_error(kind, error, trace):
         return
     from PySide6.QtWidgets import QApplication, QMessageBox
     app = QApplication.instance() or QApplication(sys.argv)
-    text = _both_languages("dialogs.startup_error.text", "The app could not start.")
+    # 2026-12-27 (user): English only, as no language is chosen yet at this point.
+    text = "The app could not start."
     if _has_old_file_error(error):
-        text += "\n\n" + _both_languages("dialogs.startup_error.old_file", "A settings file is too old.")
+        text += ("\n\nA settings file is too old. Rename the file shown below and start again; "
+                 "a new one is created.")
     box = QMessageBox(QMessageBox.Critical, "Startup Error", text)
     box.setInformativeText(str(error) or kind.__name__)
     box.setDetailedText("".join(traceback.format_exception(kind, error, trace)))

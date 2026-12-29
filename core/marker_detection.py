@@ -341,6 +341,7 @@ class Marker_Transform:
         self.simulation_factory = simulation_factory
         self.sim = bool(sim)
         self.camera = None
+        self.camera_error = None    # why the camera did not open, when this fell back to simulation
         self.robot = robot
         self.robot_version = str(robot_version).removeprefix('v')
         self.rng = np.random.default_rng(42)
@@ -356,6 +357,7 @@ class Marker_Transform:
                 self.camera = camera_factory(serial_number=serial_number)
             except (CameraUnavailableError, RuntimeError) as e:
                 print(f"[WARN] Camera unavailable: {e}. Falling back to simulation model.")
+                self.camera_error = str(e)
                 self.sim = True
 
         # Load configs globally in the wrapper class

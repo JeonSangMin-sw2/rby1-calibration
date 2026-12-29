@@ -1,11 +1,23 @@
 """Camera backends. Marker processing remains in marker_detection.py."""
+import sys
 import threading
 import time
+from pathlib import Path
 import numpy as np
 import pyrealsense2 as rs
 
+UDEV_RULE_DIRS = ("/etc/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d", "/lib/udev/rules.d")
+
+
 class CameraUnavailableError(RuntimeError):
     pass
+
+
+def realsense_udev_rule_missing():
+    """True on a Linux PC without a RealSense udev rule. The apt package names its file differently, hence the glob."""
+    if not sys.platform.startswith("linux"):
+        return False
+    return not any(any(Path(folder).glob("*realsense*.rules")) for folder in UDEV_RULE_DIRS)
 
 
 class RealSenseCamera:

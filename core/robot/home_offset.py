@@ -329,9 +329,10 @@ def validate_home_offset_joint_limits(robot, model, include_head=True, log_cb=No
 
         return True, ""
     except Exception as e:
+        # An unchecked posture is refused, not passed (2026-12-28).
         if log_cb:
-            log_cb(f"[WARN] Reset posture validation exception: {e}")
-        return True, ""
+            log_cb(f"[ERROR] Reset posture validation exception: {e}")
+        return False, tr("dialogs.home_reset_posture.check_failed", error=e)
 
 
 def reset_current_pose_home_offsets(
@@ -340,7 +341,10 @@ def reset_current_pose_home_offsets(
     include_head=True,
     log_cb=None,
     power_cycle=True,
+    before_reset=None,
 ):
+    """before_reset() runs after the posture check passed and before the first joint is touched. A result
+    with "refused" means nothing on the robot changed."""
     if log_cb is not None:
         log_cb("Starting Home Offset Reset from current pose...")
 
@@ -348,12 +352,18 @@ def reset_current_pose_home_offsets(
     is_valid, err_msg = validate_home_offset_joint_limits(
         robot, model, include_head=include_head, log_cb=log_cb
     )
+    if is_valid and before_reset is not None:
+        try:
+            before_reset()
+        except Exception as e:
+            is_valid, err_msg = False, tr("dialogs.home_reset_posture.baseline_failed", error=e)
     if not is_valid:
         if log_cb is not None:
-            log_cb(f"[ERROR] Home Offset Reset aborted due to the reset posture: {err_msg}")
+            log_cb(f"[ERROR] Home Offset Reset refused, nothing was reset: {err_msg}")
         return {
             "status": "failed",
             "success": False,
+            "refused": True,
             "include_head": bool(include_head),
             "failed_joints": [],
             "error": err_msg

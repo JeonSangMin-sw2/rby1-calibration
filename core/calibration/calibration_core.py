@@ -179,6 +179,13 @@ class CalibrationCore:
         options.setdefault("simulation_factory", SimulationModel.create)
         return Marker_Transform(**options)
 
+    def camera_rule_missing(self):
+        try:
+            from core.camera_processing import realsense_udev_rule_missing
+        except ImportError:     # pyrealsense2 itself does not load, so the rule is not the reason
+            return False
+        return realsense_udev_rule_missing()
+
     def attach_camera(self, engine):
         if self._closed:
             raise RuntimeError("Calibration core is closed")
@@ -552,17 +559,24 @@ class CalibrationCore:
                 controller = HomeOffsetController(self.robot, self.log_msg)
                 task = options.pop("task_type")
                 if task == "reset":
-                    baseline, data = save_home_reset_baseline_json(
-                        self.robot, self.model, StoragePaths.root / "config",
-                        model_name=options.pop("model_name", self.robot_model_name),
-                        include_head=options.get("include_head", True))
-                    self.last_home_reset_path = str(baseline)
-                    ctx.checkpoint("baseline", data)
+                    model_name = options.pop("model_name", self.robot_model_name)
+
+                    def save_baseline():
+                        baseline, data = save_home_reset_baseline_json(
+                            self.robot, self.model, StoragePaths.root / "config",
+                            model_name=model_name, include_head=options.get("include_head", True))
+                        self.last_home_reset_path = str(baseline)
+                        ctx.checkpoint("baseline", data)
+
+                    value = {}
                     try:
-                        value = reset_current_pose_home_offsets(self.robot, self.model, log_cb=self.log_msg, **options)
+                        # A refused reset must not overwrite the baseline of the last real one.
+                        value = reset_current_pose_home_offsets(self.robot, self.model, log_cb=self.log_msg,
+                                                                before_reset=save_baseline, **options)
                     finally:
                         # Joints may have been reset even when the call fails part way.
-                        self._robot_zero_changed("Home Offset Reset")
+                        if not value.get("refused"):
+                            self._robot_zero_changed("Home Offset Reset")
                 elif task == "move_zero":
                     self._warn_preview_only(options.get("json_path"))
                     value = controller.move_home_offset_candidate_path(**options)
@@ -573,10 +587,12 @@ class CalibrationCore:
                     value = controller.move_check_gap(**options)
                 elif task == "apply":
                     self._require_applicable_result(options.get("json_path"))
+                    value = {}
                     try:
                         value = controller.apply_current_pose_home_offset(**options)
                     finally:
-                        self._robot_zero_changed("Home Offset Apply")
+                        if not value.get("refused"):
+                            self._robot_zero_changed("Home Offset Apply")
                 else:
                     raise ValueError(f"Unknown Home Offset action: {task}")
                 ctx.checkpoint("home", value)

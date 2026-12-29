@@ -56,6 +56,9 @@ common:
   camera_failed_msg:
     en: "Could not connect to RealSense camera:\n{error}\n\nPlease check the USB 3 cable connection."
     ko: "RealSense 카메라에 연결하지 못했습니다:\n{error}\n\nUSB 3 케이블 연결을 확인하세요."
+  camera_rule_missing:
+    en: "This PC also has no RealSense USB permission rule (needed once per Linux PC). With internet access, run these in a terminal, then unplug the camera and plug it in again:\n\nsudo apt install -y curl\nsudo curl -fL https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules -o /etc/udev/rules.d/99-realsense-libusb.rules\nsudo udevadm control --reload-rules && sudo udevadm trigger"
+    ko: "이 PC에는 RealSense USB 권한 규칙도 없습니다 (리눅스 PC마다 한 번 필요). 인터넷이 되는 상태에서 터미널에 아래 명령을 실행한 뒤, 카메라를 뽑았다 다시 꽂으세요.\n\nsudo apt install -y curl\nsudo curl -fL https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules -o /etc/udev/rules.d/99-realsense-libusb.rules\nsudo udevadm control --reload-rules && sudo udevadm trigger"
   auto_exposure:
     en: "Enable Auto Exposure"
     ko: "자동 노출 활성화"
@@ -846,13 +849,6 @@ dialogs:
         2. 중력 보상: 버튼을 누르고 있는 동안 중력 보상(직접 교시 모드)이 활성화됩니다.
         3. 수동 이동: 버튼을 누른 상태에서 지정된 기준 자세(어깨 롤 몸쪽 회전, 팔꿈치 후방 밀착)로 손으로 직접 조작하여 맞춥니다.
         4. 해제: 자세가 구비되면 버튼에서 손을 뗍니다.
-  startup_error:
-    text:
-      en: "The app could not start."
-      ko: "프로그램을 시작하지 못했습니다."
-    old_file:
-      en: "A settings file is too old. Rename the file shown below and start again; a new one is created."
-      ko: "설정 파일의 버전이 낮습니다. 아래에 나온 파일의 이름을 바꾼 뒤 다시 실행하면 새 파일이 만들어집니다."
   old_file_version:
     title:
       en: "Old File Version"
@@ -1095,6 +1091,12 @@ dialogs:
     guide:
       en: "Follow the guide images and instructions to put each joint in the right direction, then try the reset again."
       ko: "안내 가이드라인(이미지 및 지침 사항)을 참고하여 각 관절을 올바른 방향으로 위치시킨 후 다시 리셋을 시도해 주세요."
+    check_failed:
+      en: "The robot posture could not be checked, so nothing was reset. Check the robot connection and try again.\n\nCause: {error}"
+      ko: "로봇 자세를 확인하지 못해 리셋하지 않았습니다. 로봇 연결을 확인한 뒤 다시 시도해 주세요.\n\n원인: {error}"
+    baseline_failed:
+      en: "The reset baseline file could not be saved, so nothing was reset.\n\nCause: {error}"
+      ko: "리셋 기준 파일을 저장하지 못해 리셋하지 않았습니다.\n\n원인: {error}"
 
   home_offset_reset_warn:
     title:

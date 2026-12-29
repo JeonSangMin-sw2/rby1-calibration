@@ -24,7 +24,13 @@ find_python() {
 
 has_lib() { [[ "$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p)" == *"$1"* ]]; }
 
-echo "[1/4] Checking Python 3.12 and system libraries..."
+# Same folders and name pattern as realsense_udev_rule_missing() in core/camera_processing.py.
+has_camera_rule() {
+    [ -n "$(find /etc/udev/rules.d /run/udev/rules.d /usr/lib/udev/rules.d /lib/udev/rules.d \
+        -name '*realsense*.rules' 2>/dev/null)" ]
+}
+
+echo "[1/5] Checking Python 3.12 and system libraries..."
 PY="$(find_python)"
 PACKAGES=()
 [ -n "$PY" ] || PACKAGES+=(python3.12)
@@ -36,6 +42,7 @@ PACKAGES=()
 command -v objdump >/dev/null || PACKAGES+=(binutils)
 has_lib libxcb-cursor.so.0 || PACKAGES+=(libxcb-cursor0)
 has_lib libusb-1.0.so.0 || PACKAGES+=(libusb-1.0-0)
+has_camera_rule || command -v curl >/dev/null || PACKAGES+=(curl)
 
 if [ "${#PACKAGES[@]}" -gt 0 ]; then
     . /etc/os-release
@@ -57,7 +64,7 @@ if [ "${#PACKAGES[@]}" -gt 0 ]; then
 fi
 echo "      $("$PY" --version) ($PY)"
 
-echo "[2/4] Checking .venv..."
+echo "[2/5] Checking .venv..."
 if [ -e .venv ] && ! .venv/bin/python -c 'import pip, sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' 2>/dev/null; then
     OLD=".venv_old_$(date +%Y%m%d_%H%M%S)"
     mv .venv "$OLD"
@@ -65,15 +72,32 @@ if [ -e .venv ] && ! .venv/bin/python -c 'import pip, sys; sys.exit(0 if sys.ver
 fi
 [ -e .venv ] || "$PY" -m venv .venv
 
-echo "[3/4] Installing Python packages..."
+echo "[3/5] Installing Python packages..."
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip install --no-deps -e .
 
-echo "[4/4] Checking pyrealsense2..."
+echo "[4/5] Checking pyrealsense2..."
 # requirements.txt leaves it out on aarch64. An empty folder also imports, so look for an attribute.
 if ! RS_ERROR="$(.venv/bin/python -c 'import pyrealsense2 as rs; rs.context' 2>&1)"; then
     [ "$(uname -m)" = "aarch64" ] || fail "pyrealsense2 was installed but does not load: ${RS_ERROR##*$'\n'}"
     bash scripts/linux/build_pyrealsense_aarch64.sh
+fi
+
+echo "[5/5] Checking the RealSense udev rule..."
+if has_camera_rule; then
+    echo "      Already installed."
+elif ! command -v udevadm >/dev/null; then
+    echo "[WARN] No udev on this system (a container?): the rule is not installed. The PC with the camera needs it."
+else
+    # Downloaded to a temporary file first, so a broken download never counts as an installed rule.
+    RULE="$(mktemp)"
+    trap 'rm -f "$RULE"' EXIT
+    curl -fsSL https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules -o "$RULE" \
+        || fail "The RealSense udev rule could not be downloaded. Check the internet connection and run again."
+    $SUDO install -m 644 "$RULE" /etc/udev/rules.d/99-realsense-libusb.rules
+    $SUDO udevadm control --reload-rules
+    $SUDO udevadm trigger
+    echo "      Installed. If the camera is connected, unplug it and plug it in again."
 fi
 echo "      .venv is ready."
